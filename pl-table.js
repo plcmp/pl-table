@@ -556,12 +556,16 @@ export class PlTable extends PlResizeableMixin(PlElement) {
 
         this.headerResizeObserver = new ResizeObserver(throttle((entries) => {
             const headerWidth = entries[0].contentRect.width;
+            if (headerWidth === 0) return;
 
             if (this.$.container.offsetWidth > headerWidth) {
                 this.$.rowsContainer.style.width = '100%';
             } else {
                 this.$.rowsContainer.style.width = headerWidth + 'px';
             }
+            // Action sticky/absolute depends on container vs declared widths;
+            // header size changes on browser resize and hidden -> shown.
+            this.reactToResize();
         }, 5));
 
         this.headerResizeObserver.observe(this.$.header);
@@ -914,14 +918,17 @@ export class PlTable extends PlResizeableMixin(PlElement) {
         setTimeout(() => {
             // Required to render the grid in tabs that start out hidden
             this.$.scroller.render();
-            const colWidth = Array.from(this.root.querySelectorAll('.headerEl:not(.group)'))
-                .map(x => x.offsetWidth)
-                .reduce((a, c) => { return a + c; }, 0); // 2 borders
-            if (this.$.header.scrollWidth > colWidth) {
-                this.$.container.style.setProperty('--pl-action-column-position', 'absolute');
-            } else {
-                this.$.container.style.setProperty('--pl-action-column-position', 'sticky');
-            }
+            // Compare container to declared column widths, not measured offsetWidths:
+            // action without width is flex:1 and grows to fill, so scrollWidth == sum(offsetWidth)
+            // and the old check could never leave sticky after a narrow -> wide resize.
+            const declared = realColumns
+                .filter((col) => {
+                    const parent = this._columns.find((x) => x.index === col.node._parentIndex);
+                    return !((col.node.hidden && col._hidden) || parent?._hidden);
+                })
+                .reduce((sum, col) => sum + (col.width || col.minWidth || 50), 0);
+            const position = this.$.container.clientWidth > declared ? 'absolute' : 'sticky';
+            this.$.container.style.setProperty('--pl-action-column-position', position);
         }, 0);
     }
 
