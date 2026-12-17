@@ -37,6 +37,7 @@ npm i @plcmp/pl-table
 - Tree data mode (`keyField`/`pkeyField`)
 - Custom cell/header/footer/filter templates
 - Sticky fixed/action columns
+- Optional column reorder (header DnD) and layout get/set for profiles
 - Cell tooltips (`tooltip-field` or custom tooltip template)
 
 ## `pl-table` API
@@ -59,12 +60,19 @@ Main public properties:
 - `customRowTemplate: Template` - custom row renderer for virtual scroll
 - `getRowPartName: (row) => string` - custom `part` tokens for rows
 - `getCellPartName: (row, column) => string` - custom `part` tokens for cells
+- `columnReorder: boolean` - header DnD (same parent/zone); needs `column-id` or `field` on the column
+
+Layout API (profiles; works without DnD). Key = `column-id` else `field`; keyless columns are not stored and not draggable.
+
+- `getColumnLayout(): { columnId, width?, hidden, fixed }[]` - keyed leaves in visual order
+- `setColumnLayout(layout)` - apply known keys only; unknown stay visible in DOM gaps; light DOM not moved
 
 Main events:
 
 - `rowClick` - fired on row click, payload: `event.detail.model`
 - `rowDblclick` - fired on row double click, payload: `event.model`
 - `rowContextMenu` - cancelable context menu event, payload: `event.model`
+- `column-layout-changed` - after user reorder, resize mouseup, or `setColumnLayout`; `detail.layout` matches `getColumnLayout()`
 
 Extension point:
 
@@ -75,13 +83,15 @@ Extension point:
 Main public properties:
 
 - `header: string` - header label
-- `field: string` - row field path (supports dot notation)
+- `field: string` - row field path; layout key when `column-id` is omitted
+- `columnId: string` (`column-id`) - layout key when set; required if there is no `field`
 - `tooltipField: string` - tooltip field path for cell hover; when `tooltip-field` is present without a value, column `field` is used
 - `kind: string` - value kind (`date` or `number`; custom kinds via `PlTable.registerKind`)
 - `format: string` - date format when `kind="date"`, number format mask when `kind="number"`
 - `width: number` - column width in pixels
 - `minWidth: number` - minimum width (default: `50`)
-- `align: string` - body alignment (`left` by default)
+- `justify: string` - body alignment (`left` by default)
+- `align: string` - deprecated alias of `justify`
 - `headerAlign: string` - header alignment (`left` by default)
 - `sortable: boolean` - enables sorting UI
 - `sort: '' | 'asc' | 'desc'` - current sort state
@@ -89,6 +99,7 @@ Main public properties:
 - `hidden: boolean` - hides column
 - `fixed: boolean` - sticky fixed column
 - `action: boolean` - action column placement mode
+- `reorderable: boolean` - `false` excludes from header DnD (default `true`)
 
 ## Tooltip usage in table context
 
