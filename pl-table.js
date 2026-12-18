@@ -1105,19 +1105,47 @@ export class PlTable extends PlResizeableMixin(PlElement) {
     }
 
     getColumnLayout() {
+        const boundHidden = this._hiddenBoundNodes();
         return this._ordered(this._columns, { leaves: true })
             .map((column) => {
                 const columnId = this._columnKey(column);
                 if (!columnId) return;
-                const entry = { columnId, hidden: Boolean(column.hidden), fixed: Boolean(column.fixed) };
+                const entry = { columnId, fixed: Boolean(column.fixed) };
+                // Form-bound visibility (isDetalization, …) is not part of the user profile.
+                if (!boundHidden.has(column.node)) entry.hidden = Boolean(column.hidden);
                 if (column.width) entry.width = column.width;
                 return entry;
             })
             .filter(Boolean);
     }
 
+    /** pl-table-column nodes whose `hidden` is bound from the host form (e.g. isDetalization). */
+    _hiddenBoundNodes() {
+        const nodes = new Set();
+        const visit = (templateInstance) => {
+            if (!templateInstance) return;
+            for (const bind of templateInstance.binds || []) {
+                if (bind.type === 'prop' && bind.name === 'hidden' && bind.node?.localName === 'pl-table-column') {
+                    nodes.add(bind.node);
+                }
+            }
+            for (const nested of templateInstance.nti || []) visit(nested);
+        };
+        visit(this.getRootNode()?.host?._ti);
+        return nodes;
+    }
+
     setColumnLayout(layout) {
         if (!Array.isArray(layout) || this._columns.length === 0) return;
+        // Profile must not override form-driven visibility (detalization toggles, etc.).
+        // d:repeat group binds are not always listed on host._ti — keep all header hiddens too.
+        const boundHidden = this._hiddenBoundNodes();
+        const retainedHidden = new Map();
+        for (const column of this._columns) {
+            if (boundHidden.has(column.node) || column._isHeaderColumn) {
+                retainedHidden.set(column.node, Boolean(column.node.hidden));
+            }
+        }
         const byKey = new Map();
         for (const column of this._columns) {
             if (column._isHeaderColumn) continue;
@@ -1132,12 +1160,19 @@ export class PlTable extends PlResizeableMixin(PlElement) {
             if (!column || known.has(key)) continue;
             known.add(key);
             savedOrder.push(key);
-            if ('hidden' in item) column.node.hidden = Boolean(item.hidden);
+            if ('hidden' in item && !boundHidden.has(column.node)) {
+                column.node.hidden = Boolean(item.hidden);
+            }
             if ('fixed' in item) column.node.fixed = Boolean(item.fixed);
             if (item.width) column.node.width = item.width;
         }
         for (const [key, column] of byKey) {
-            if (!known.has(key)) column.node.hidden = false;
+            if (!known.has(key) && !boundHidden.has(column.node)) {
+                column.node.hidden = false;
+            }
+        }
+        for (const [node, hidden] of retainedHidden) {
+            node.hidden = hidden;
         }
         for (const column of this._columns) {
             if (column._isHeaderColumn) {
