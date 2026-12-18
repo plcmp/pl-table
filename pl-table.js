@@ -1051,6 +1051,21 @@ export class PlTable extends PlResizeableMixin(PlElement) {
         return result;
     }
 
+    /** Hidden if self/ancestor is hidden, or group has no visible leaves. */
+    _isEffectivelyHidden(column) {
+        let current = column;
+        while (current) {
+            if (current.hidden) return true;
+            const parentIndex = current.node?._parentIndex;
+            if (parentIndex == null) break;
+            current = this._columns.find(entry => entry.index === parentIndex);
+        }
+        if (!column._isHeaderColumn) return false;
+        return !this._columns.some(leaf =>
+            !leaf._isHeaderColumn && !leaf.hidden && column.node.contains(leaf.node)
+        );
+    }
+
     /** Visual order from `_columnOrder` ranks (no merge). `order` keeps bindings reactive. */
     _ordered(columns, { leaves = false, visible = false } = {}, order = this._columnOrder) {
         const rank = new Map((order || []).map((key, index) => [key, index]));
@@ -1069,7 +1084,7 @@ export class PlTable extends PlResizeableMixin(PlElement) {
         };
         const zone = column => (column.action ? 2 : column.fixed ? 0 : 1);
         return columns
-            .filter(column => (!leaves || !column._isHeaderColumn) && (!visible || !column.hidden))
+            .filter(column => (!leaves || !column._isHeaderColumn) && (!visible || !this._isEffectivelyHidden(column)))
             .sort((left, right) => zone(left) - zone(right) || rankOf(left) - rankOf(right) || left.index - right.index);
     }
 
