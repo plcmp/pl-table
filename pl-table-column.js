@@ -13,15 +13,22 @@ class PlTableColumn extends PlElement {
         minWidth: { type: Number, value: 50 },
 
         field: { type: String },
+        /** Layout key (attr column-id); else field. Need one of the two for profiles/DnD. */
+        columnId: { type: String },
         tooltipField: { type: String },
 
         headerAlign: { type: String, value: 'left' },
-        align: { type: String, value: 'left' },
+        /** Body alignment (preferred; HTML align clashes). */
+        justify: { type: String, value: 'left' },
+        /** Deprecated alias of justify. */
+        align: { type: String },
         hidden: { type: Boolean, observer: 'hiddenChanged' },
         kind: { type: String },
         format: { type: String },
         resizable: { type: Boolean, reflectToAttribute: true },
         sortable: { type: Boolean },
+        /** false — exclude from header DnD when column-reorder is on. */
+        reorderable: { type: Boolean, value: true },
         _calculatedWidth: { type: String },
         sort: { type: String, observer: 'sortChanged' },
         fixed: { type: Boolean },

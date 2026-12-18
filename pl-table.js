@@ -77,6 +77,7 @@ export class PlTable extends PlResizeableMixin(PlElement) {
         treeColumn: { type: Number, value: 0 },
         _vdata: { type: Array, value: () => [] },
         _columns: { type: Array, value: () => [] },
+        _columnOrder: { type: Array, value: () => [] },
         keyField: { type: String },
         pkeyField: { type: String },
         hasChildField: { type: String, value: '_haschildren' },
@@ -92,6 +93,7 @@ export class PlTable extends PlResizeableMixin(PlElement) {
         customRowTemplate: { type: Object, observer: '_customRowTemplateObserver' },
         refreshing: { type: Boolean, value: false, observer: '_observeRefreshing' },
         skeletonHeight: { type: String, observer: '_skeletonHeightObserver' },
+        columnReorder: { type: Boolean, value: false, observer: '_observeColumnReorder' },
         _dummy10: { type: Array, value: () => Array.from({ length: 15 }, () => ({})) }
     };
 
@@ -455,7 +457,6 @@ export class PlTable extends PlResizeableMixin(PlElement) {
             animation: skeleton 1s ease-in-out forwards infinite;
             animation-direction: alternate;
         }
-
     `;
 
     static checkboxCellTemplate = html`
@@ -483,7 +484,7 @@ export class PlTable extends PlResizeableMixin(PlElement) {
         <div id="container">
             <div id="headerContainer">
                 <div id="header">
-                    <div d:repeat="[[_columns]]" d:as="column" hidden$=[[column.hidden]] fixed$=[[column.fixed]] action$="[[column.action]]" class$="[[_getCellClass(column, 'headerEl')]]">
+                    <div d:repeat="[[_headerColumns(_columns, _columnOrder)]]" d:as="column" fixed$=[[column.fixed]] action$="[[column.action]]" class$="[[_getCellClass(column, 'headerEl')]]">
                         <div class="header-el-container">
                             <div class="header-text-container">
                                 <div class="header-text" style$="[[_getHeaderStyle(column)]]">
@@ -503,8 +504,8 @@ export class PlTable extends PlResizeableMixin(PlElement) {
             <div id="rowsContainer" part="rows">
                 <div class="skeleton-container">
                     <div class="row" d:repeat="[[_dummy10]]">
-                        <template d:repeat="[[_filterCols(_columns)]]" d:as="column">
-                            <div class$="[[_getCellClass(column, 'cell')]]" hidden$="[[column.hidden]]" fixed$="[[column.fixed]]" action$="[[column.action]]">
+                        <template d:repeat="[[_filterCols(_columns, _columnOrder)]]" d:as="column">
+                            <div class$="[[_getCellClass(column, 'cell')]]" fixed$="[[column.fixed]]" action$="[[column.action]]">
                                 <div class="cell-content"></div>
                             </div>
                         </template>
@@ -513,9 +514,9 @@ export class PlTable extends PlResizeableMixin(PlElement) {
                 <pl-virtual-scroll canvas="[[$.rowsContainer]]" items="{{_vdata}}" as="row" id="scroller" variable-row-height=[[variableRowHeight]]>
                     <template id="tplRow">
                         <div part$="[[_getRowParts(row)]]" class="row" loading$="[[_rowLoading(row, refreshing)]]" active$="[[_isRowActive(row, selected, selectedList, multiSelect)]]" on-click="[[_onRowClick]]" on-dblclick="[[_onRowDblClick]]" on-contextmenu="[[_onRowContextMenu]]">
-                            <template d:repeat="[[_filterCols(_columns)]]" d:as="column">
+                            <template d:repeat="[[_filterCols(_columns, _columnOrder)]]" d:as="column">
                                 <div part$="[[_getCellParts(row, column)]]" class$="[[_getCellClass(column, 'cell')]]" 
-                                     hidden$="[[column.hidden]]" fixed$="[[column.fixed]]" 
+                                     fixed$="[[column.fixed]]" 
                                      action$="[[column.action]]"
                                      on-mouseenter="[[onCellMouseEnter]]">
                                     [[getTemplateForCell(tree, multiSelect, externalSelect, column.index)]]
@@ -529,7 +530,7 @@ export class PlTable extends PlResizeableMixin(PlElement) {
             </div>
             <div id="footerContainer">
                 <div id="footer">
-                    <div d:repeat="[[_filterCols(_columns)]]" d:as="column" class="footerEl" hidden$=[[column.hidden]] fixed$=[[column.fixed]] action$="[[column.action]]" class$="[[_getCellClass(column, 'footerEl')]]">
+                    <div d:repeat="[[_filterCols(_columns, _columnOrder)]]" d:as="column" class="footerEl" fixed$=[[column.fixed]] action$="[[column.action]]" class$="[[_getCellClass(column, 'footerEl')]]">
                         <div class="footerCell">
                             [[column.footerTemplate]]
                         </div>
@@ -593,10 +594,13 @@ export class PlTable extends PlResizeableMixin(PlElement) {
                 this._treeModeChange();
             }
             this._init();
+            if (this.columnReorder) void this._ensureColumnReorder();
         }, 0);
     }
 
     disconnectedCallback() {
+        this._columnReorderCtl?.detach();
+        this._columnReorderCtl = undefined;
         this.containerResizeObserver?.unobserve(this.$.rowsContainer);
         this.mutationObserver?.disconnect();
         this.headerResizeObserver?.disconnect();
@@ -700,6 +704,7 @@ export class PlTable extends PlResizeableMixin(PlElement) {
         };
         const upHandler = () => {
             removeHandlers();
+            this._notifyColumnLayoutChanged();
         };
         document.addEventListener('mousemove', moveHandler);
         document.addEventListener('mouseup', upHandler);
@@ -785,7 +790,7 @@ export class PlTable extends PlResizeableMixin(PlElement) {
                 this.reactToResize();
             }
             if (attribute === 'hidden') {
-                this.set(`_columns.${index}._hidden`, value);
+                this.set(`_columns.${index}.hidden`, value);
                 this.reactToResize();
             }
         }
@@ -806,27 +811,21 @@ export class PlTable extends PlResizeableMixin(PlElement) {
             return;
         }
         const colStyles = {};
-        const realColumns = this._columns.filter(x => x._isHeaderColumn === false);
-        const maxRows = Math.max(...this._columns.map(o => o.node._row), 0);
+        const realColumns = this._filterCols(this._columns, this._columnOrder);
+        const headerColumns = this._headerColumns(this._columns, this._columnOrder);
+        const maxRows = Math.max(...headerColumns.map(o => o.node._row), 0);
         const columns = realColumns.map((column) => {
-            const parent = this._columns.find(x => x.index === column.node._parentIndex);
-            if ((column.node.hidden && column._hidden) || parent?._hidden) {
-                return '0';
-            } else if (column.width) {
+            if (column.width) {
                 return column.width + 'px';
             } else {
                 return '1fr';
             }
         }).join(' ');
 
-        this._columns.forEach((el) => {
+        headerColumns.forEach((el) => {
             const style = [];
 
-            const parent = this._columns.find(x => x.index === el.node._parentIndex);
-            if ((el.node.hidden && el._hidden) || parent?._hidden) {
-                style.push(`width: 0px`);
-                style.push('display: none !important');
-            } else if (el.width) {
+            if (el.width) {
                 style.push(`width: ${el.width}px`);
                 style.push(el.minWidth < el.width ? `min-width: ${el.minWidth}px` : `min-width: ${el.width}px`);
             } else {
@@ -834,8 +833,8 @@ export class PlTable extends PlResizeableMixin(PlElement) {
                 style.push(`min-width: ${el.minWidth}px`);
             }
 
-            style.push(`justify-content: ${el.align}`);
-            switch (el.align) {
+            style.push(`justify-content: ${el.justify}`);
+            switch (el.justify) {
                 case 'end':
                 case 'flex-end':
                 case 'right': {
@@ -857,18 +856,20 @@ export class PlTable extends PlResizeableMixin(PlElement) {
             }
 
             if (el.fixed) {
+                const visualIndex = realColumns.findIndex(column => column.index === el.index);
                 const left = realColumns
-                    .filter(x => x.index < el.index)
-                    .map(x => x.width || x.node.offsetWidth)
-                    .reduce((a, c) => { return a + c; }, 0);
+                    .slice(0, Math.max(visualIndex, 0))
+                    .map(column => column.width || column.node.offsetWidth)
+                    .reduce((sum, width) => sum + width, 0);
                 style.push(`left: ${left}px`);
             }
 
             if (el.action) {
+                const visualIndex = realColumns.findIndex(column => column.index === el.index);
                 const right = realColumns
-                    .filter(x => x.index > el.index)
-                    .map(x => x.width || x.node.offsetWidth)
-                    .reduce((a, c) => { return a + c; }, 0);
+                    .slice(visualIndex + 1)
+                    .map(column => column.width || column.node.offsetWidth)
+                    .reduce((sum, width) => sum + width, 0);
                 style.push(`right: ${right}px`);
             }
 
@@ -940,11 +941,15 @@ export class PlTable extends PlResizeableMixin(PlElement) {
                 kind: column.kind,
                 header: column.header,
                 field: column.field,
-                align: column.align,
+                columnId: column.columnId,
+                justify: column.hasAttribute('justify')
+                    ? (column.justify || 'left')
+                    : (column.align || column.justify || 'left'),
                 headerAlign: column.headerAlign,
                 width: column.width ? parseInt(column.width) : null,
                 minWidth: column.minWidth ? parseInt(column.minWidth) : 50,
                 resizable: column.resizable,
+                reorderable: column.reorderable !== false,
                 fixed: column.fixed || false,
                 action: column.action || false,
                 index,
@@ -956,7 +961,7 @@ export class PlTable extends PlResizeableMixin(PlElement) {
                 footerTemplate: column._footerTemplate,
                 tooltipField: column.tooltipField,
                 _isHeaderColumn: false,
-                _hidden: column._hidden || column.hidden || false,
+                hidden: Boolean(column.hidden),
                 node: column
             };
 
@@ -975,7 +980,6 @@ export class PlTable extends PlResizeableMixin(PlElement) {
                 childColumns.forEach((el) => {
                     el._parentIndex = info.node._index;
                     el._row = info.node._row + 1;
-                    el._hidden = info._hidden || el.hidden;
                 });
             }
             return info;
@@ -1002,13 +1006,153 @@ export class PlTable extends PlResizeableMixin(PlElement) {
         }
 
         this._columns = cols;
+        this._columnOrder = this._mergeColumnOrder(this._leafKeysInDom(), this._columnOrder);
         requestAnimationFrame(() => {
             this.reactToResize();
         });
     }
 
-    _filterCols(cols) {
-        return cols.filter(x => !x._isHeaderColumn);
+    /** column-id, else field. */
+    _columnKey(column) {
+        return column.node?.columnId || column.columnId || column.field || undefined;
+    }
+
+    _leafKeysInDom() {
+        const keys = [];
+        const seen = new Set();
+        for (const column of this._columns) {
+            if (column._isHeaderColumn) continue;
+            const key = this._columnKey(column);
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            keys.push(key);
+        }
+        return keys;
+    }
+
+    /**
+     * Keep relative order of keys from `saved`; insert the rest in their DOM positions.
+     * Called only when columns or layout change — not on every render.
+     */
+    _mergeColumnOrder(domKeys, saved = []) {
+        const pos = new Map(domKeys.map((key, index) => [key, index]));
+        const result = [];
+        const seen = new Set();
+        for (const key of saved) {
+            if (!pos.has(key) || seen.has(key)) continue;
+            seen.add(key);
+            result.push(key);
+        }
+        for (const key of domKeys) {
+            if (seen.has(key)) continue;
+            const at = result.findIndex(item => pos.get(item) > pos.get(key));
+            result.splice(at < 0 ? result.length : at, 0, key);
+        }
+        return result;
+    }
+
+    /** Hidden if self/ancestor is hidden, or group has no visible leaves. */
+    _isEffectivelyHidden(column) {
+        let current = column;
+        while (current) {
+            if (current.hidden) return true;
+            const parentIndex = current.node?._parentIndex;
+            if (parentIndex == null) break;
+            current = this._columns.find(entry => entry.index === parentIndex);
+        }
+        if (!column._isHeaderColumn) return false;
+        return !this._columns.some(leaf =>
+            !leaf._isHeaderColumn && !leaf.hidden && column.node.contains(leaf.node)
+        );
+    }
+
+    /** Visual order from `_columnOrder` ranks (no merge). `order` keeps bindings reactive. */
+    _ordered(columns, { leaves = false, visible = false } = {}, order = this._columnOrder) {
+        const rank = new Map((order || []).map((key, index) => [key, index]));
+        const leafRank = (column) => {
+            const key = this._columnKey(column);
+            return key != null && rank.has(key) ? rank.get(key) : 1e6 + column.index;
+        };
+        const rankOf = (column) => {
+            if (!column._isHeaderColumn) return leafRank(column);
+            let minimum = Infinity;
+            for (const leaf of this._columns) {
+                if (leaf._isHeaderColumn || !column.node.contains(leaf.node)) continue;
+                minimum = Math.min(minimum, leafRank(leaf));
+            }
+            return minimum;
+        };
+        const zone = column => (column.action ? 2 : column.fixed ? 0 : 1);
+        return columns
+            .filter(column => (!leaves || !column._isHeaderColumn) && (!visible || !this._isEffectivelyHidden(column)))
+            .sort((left, right) => zone(left) - zone(right) || rankOf(left) - rankOf(right) || left.index - right.index);
+    }
+
+    _filterCols(cols, order) {
+        return this._ordered(cols, { leaves: true, visible: true }, order);
+    }
+
+    _headerColumns(cols, order) {
+        return this._ordered(cols, { visible: true }, order);
+    }
+
+    _notifyColumnLayoutChanged() {
+        this.dispatchEvent(new CustomEvent('column-layout-changed', {
+            detail: { layout: this.getColumnLayout() },
+            bubbles: true,
+            composed: true
+        }));
+    }
+
+    getColumnLayout() {
+        return this._ordered(this._columns, { leaves: true })
+            .map((column) => {
+                const columnId = this._columnKey(column);
+                if (!columnId) return;
+                const entry = { columnId, hidden: Boolean(column.hidden), fixed: Boolean(column.fixed) };
+                if (column.width) entry.width = column.width;
+                return entry;
+            })
+            .filter(Boolean);
+    }
+
+    setColumnLayout(layout) {
+        if (!Array.isArray(layout) || this._columns.length === 0) return;
+        const byKey = new Map();
+        for (const column of this._columns) {
+            if (column._isHeaderColumn) continue;
+            const key = this._columnKey(column);
+            if (key && !byKey.has(key)) byKey.set(key, column);
+        }
+        const known = new Set();
+        const savedOrder = [];
+        for (const item of layout) {
+            const key = item?.columnId || item?.name;
+            const column = key && byKey.get(key);
+            if (!column || known.has(key)) continue;
+            known.add(key);
+            savedOrder.push(key);
+            if ('hidden' in item) column.node.hidden = Boolean(item.hidden);
+            if ('fixed' in item) column.node.fixed = Boolean(item.fixed);
+            if (item.width) column.node.width = item.width;
+        }
+        for (const [key, column] of byKey) {
+            if (!known.has(key)) column.node.hidden = false;
+        }
+        for (const column of this._columns) {
+            if (column._isHeaderColumn) {
+                const kids = [...byKey.values()].filter(leaf => column.node.contains(leaf.node));
+                if (kids.length) column.node.fixed = kids.every(leaf => leaf.node.fixed);
+            }
+            column.hidden = Boolean(column.node.hidden);
+            column.fixed = Boolean(column.node.fixed);
+            column.action = Boolean(column.node.action);
+            column.width = column.node.width ? parseInt(column.node.width, 10) : null;
+        }
+        this.set('_columns', this._columns.slice());
+        this.set('_columnOrder', this._mergeColumnOrder(this._leafKeysInDom(), savedOrder));
+        requestAnimationFrame(() => this.reactToResize());
+        this._notifyColumnLayoutChanged();
     }
 
     _isRowActive(row, selected, selectedList, multiSelect) {
@@ -1203,7 +1347,26 @@ export class PlTable extends PlResizeableMixin(PlElement) {
     onCellMouseEnter(event) {
         event.target._item.column.node._tooltip?.onMouseEnter(event, event.target._item._ti.ctx);
     }
+
+    _observeColumnReorder(enabled) {
+        if (enabled) void this._ensureColumnReorder();
+        else {
+            this._columnReorderCtl?.detach();
+            this._columnReorderCtl = undefined;
+        }
+    }
+
+    async _ensureColumnReorder() {
+        if (!this.columnReorder) return;
+        if (!this._columnReorderLoad) {
+            this._columnReorderLoad = import('./pl-table-settings.js')
+                .then(({ attachColumnReorder }) => attachColumnReorder);
+        }
+        const attach = await this._columnReorderLoad;
+        if (!this.columnReorder) return;
+        if (!this._columnReorderCtl) this._columnReorderCtl = attach(this);
+        else this._columnReorderCtl.bind();
+    }
 }
 
 customElements.define('pl-table', PlTable);
-
